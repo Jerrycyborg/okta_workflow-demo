@@ -1,0 +1,384 @@
+{
+  "flow": {
+    "name": "TechCorp — Employee Offboarding",
+    "description": "Triggered by HRIS employee.terminated event. Deactivates identity, revokes all sessions and app access, reclaims data, checks in device, and creates IT offboarding ticket. Target: < 15 min end-to-end.",
+    "version": "1.0.0",
+    "author": "Marshal Lawrence",
+    "flo_id": "techcorp_offboarding_v1",
+    "status": "active",
+    "runAs": "service_account_okta_workflows@techcorp.io"
+  },
+
+  "trigger": {
+    "type": "event",
+    "event": "user.lifecycle.deactivate.initiated",
+    "source": "hris_personio_webhook",
+    "_comment": "Personio/BambooHR fires employee.terminated webhook when an employee is marked for departure. Wire this to an Okta Workflows API Connector trigger. Alternatively trigger from Okta: user deactivated in Okta UI triggers remaining downstream steps.",
+    "inputSchema": {
+      "work_email":        { "type": "string" },
+      "okta_user_id":      { "type": "string", "description": "Okta user ID — pull from your user directory if not in HRIS payload" },
+      "last_day":          { "type": "string", "format": "date" },
+      "manager_email":     { "type": "string" },
+      "department":        { "type": "string" },
+      "device_serial":     { "type": "string" },
+      "intune_device_id":  { "type": "string", "description": "Intune managed device ID — resolve from serial via Graph API if not in HRIS payload" },
+      "data_transfer_to":  { "type": "string", "description": "Email of person who should receive Google Drive data" }
+    }
+  },
+
+  "steps": [
+
+    {
+      "id": "step_01",
+      "name": "Deactivate Okta account immediately",
+      "type": "okta.users.deactivate",
+      "_comment": "This is the most critical step — deactivating in Okta immediately ends all active SSO sessions across every connected app. Do this first, before anything else.",
+      "input": {
+        "userId": "{{trigger.okta_user_id}}"
+      },
+      "_priority": "CRITICAL — onError:stop. If this fails, nothing else should proceed.",
+      "onError": "stop",
+      "output": {
+        "status": "string — deactivated"
+      }
+    },
+
+    {
+      "id": "step_02",
+      "name": "Clear all active Okta sessions",
+      "type": "okta.users.clearSessions",
+      "_comment": "Force-invalidates all browser and API sessions. Deactivation handles SSO apps, but this clears any lingering Okta sessions explicitly.",
+      "input": {
+        "userId": "{{trigger.okta_user_id}}"
+      },
+      "onError": "continue"
+    },
+
+    {
+      "id": "step_03",
+      "name": "Revoke all Okta OAuth tokens",
+      "type": "http.request",
+      "_comment": "Okta API: revoke all OAuth 2.0 refresh tokens for the user. Covers apps using OIDC that may have long-lived tokens.",
+      "input": {
+        "method": "DELETE",
+        "url":    "https://{{connections.okta.domain}}/api/v1/users/{{trigger.okta_user_id}}/tokens",
+        "headers": {
+          "Authorization": "SSWS {{connections.okta.apiToken}}",
+          "Content-Type":  "application/json"
+        }
+      },
+      "onError": "continue"
+    },
+
+    {
+      "id": "step_04",
+      "name": "Transfer Google Drive files to manager",
+      "type": "http.request",
+      "_comment": "Google Workspace Admin SDK: Data Transfer API. Transfers Drive ownership to the manager (or a designated person). This must happen BEFORE suspending the GWS account.",
+      "input": {
+        "method": "POST",
+        "url":    "https://admin.googleapis.com/admin/datatransfer/v1/transfers",
+        "headers": {
+          "Authorization": "Bearer {{connections.google_workspace.accessToken}}",
+          "Content-Type":  "application/json"
+        },
+        "body": {
+          "oldOwnerUserId": "{{trigger.work_email}}",
+          "newOwnerUserId": "{{trigger.data_transfer_to}}",
+          "applicationDataTransfers": [
+            {
+              "applicationId": "55656082996",
+              "_comment": "55656082996 = Google Drive. Get application IDs from Admin SDK applications.list",
+              "applicationTransferParams": [
+                {
+                  "key":    "PRIVACY_LEVEL",
+                  "value":  ["SHARED", "PRIVATE"]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "onError": "continue",
+      "output": {
+        "transferId": "string"
+      }
+    },
+
+    {
+      "id": "step_05",
+      "name": "Suspend Google Workspace account",
+      "type": "http.request",
+      "_comment": "Suspending (not deleting) the GWS account preserves data for 30 days while blocking access. Do NOT delete immediately — legal hold may apply.",
+      "input": {
+        "method": "PUT",
+        "url":    "https://admin.googleapis.com/admin/directory/v1/users/{{trigger.work_email}}",
+        "headers": {
+          "Authorization": "Bearer {{connections.google_workspace.accessToken}}",
+          "Content-Type":  "application/json"
+        },
+        "body": {
+          "suspended": true
+        }
+      },
+      "onError": "continue"
+    },
+
+    {
+      "id": "step_05a",
+      "name": "Look up Slack user ID by email",
+      "type": "http.request",
+      "_comment": "Slack SCIM API uses Slack-native user IDs, not Okta user IDs. This step resolves the departing employee's work email to their Slack SCIM user ID via the Slack SCIM filter endpoint.",
+      "input": {
+        "method": "GET",
+        "url":    "https://api.slack.com/scim/v2/Users?filter=email%20eq%20%22{{trigger.work_email}}%22",
+        "headers": {
+          "Authorization": "Bearer {{connections.slack.scimToken}}",
+          "Content-Type":  "application/json"
+        }
+      },
+      "onError": "continue",
+      "output": {
+        "slackScimUserId": "string — {{response.body.Resources[0].id}} (Slack SCIM user ID)"
+      }
+    },
+
+    {
+      "id": "step_06",
+      "name": "Deactivate Slack account",
+      "type": "http.request",
+      "_comment": "Slack SCIM API — deactivate user using the Slack SCIM user ID resolved in step_05a. SCIM is preferred over the Web API for user management. The Okta SCIM push in step_01 should handle this automatically, but this step is an explicit belt-and-braces check.",
+      "prereq": "step_05a",
+      "input": {
+        "method": "PATCH",
+        "url":    "https://api.slack.com/scim/v2/Users/{{step_05a.slackScimUserId}}",
+        "headers": {
+          "Authorization": "Bearer {{connections.slack.scimToken}}",
+          "Content-Type":  "application/json"
+        },
+        "body": {
+          "schemas":  ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+          "Operations": [
+            {
+              "op":    "replace",
+              "path":  "active",
+              "value": false
+            }
+          ]
+        }
+      },
+      "onError": "continue"
+    },
+
+    {
+      "id": "step_07",
+      "name": "Check in device in Snipe-IT",
+      "type": "http.request",
+      "_comment": "Snipe-IT API: check in the assigned hardware. Marks the device as Available and unlinks it from the user.",
+      "input": {
+        "method": "POST",
+        "url":    "https://snipeit.techcorp.io/api/v1/hardware/{{trigger.device_serial}}/checkin",
+        "headers": {
+          "Authorization": "Bearer {{connections.snipeit.apiToken}}",
+          "Content-Type":  "application/json",
+          "Accept":        "application/json"
+        },
+        "body": {
+          "note": "Checked in automatically via Okta Workflows offboarding. Last day: {{trigger.last_day}}."
+        }
+      },
+      "onError": "continue"
+    },
+
+    {
+      "id": "step_08",
+      "name": "Remote wipe device via Intune",
+      "type": "http.request",
+      "_comment": "Microsoft Graph API (Intune). Triggers a remote wipe on the managed device. Uses the device serial to look up the Intune managed device ID, then issues a wipe action. Use with caution — this is irreversible. Consider an approval gate before this step for non-urgent offboarding.",
+      "input": {
+        "method": "POST",
+        "url":    "https://graph.microsoft.com/v1.0/deviceManagement/managedDevices/{{trigger.intune_device_id}}/wipe",
+        "headers": {
+          "Authorization": "Bearer {{connections.intune.accessToken}}",
+          "Content-Type":  "application/json"
+        },
+        "body": {
+          "keepEnrollmentData": false,
+          "keepUserData":       false,
+          "_comment": "keepUserData=false performs a full wipe (factory reset). Set keepUserData=true for BYOD devices to remove only corporate data. Equivalent to Intune 'Retire' vs 'Wipe' actions."
+        }
+      },
+      "onError": "continue",
+      "_note": "If you don't have the Intune device ID in the trigger payload, add a preceding step: GET https://graph.microsoft.com/v1.0/deviceManagement/managedDevices?$filter=serialNumber eq '{{trigger.device_serial}}' to resolve it."
+    },
+
+    {
+      "id": "step_08a",
+      "name": "Remove user from Cloudflare Access groups",
+      "type": "http.request",
+      "_comment": "Cloudflare Zero Trust API. Removes the user from all Cloudflare Access groups to revoke ZTNA application access. If using Okta IdP group sync, Okta deactivation in step_01 will propagate this automatically — this step is belt-and-braces.",
+      "input": {
+        "method": "POST",
+        "url":    "https://api.cloudflare.com/client/v4/accounts/{{connections.cloudflare.accountId}}/access/seats",
+        "headers": {
+          "Authorization": "Bearer {{connections.cloudflare.apiToken}}",
+          "Content-Type":  "application/json"
+        },
+        "body": [
+          {
+            "seat_uid":    "{{trigger.work_email}}",
+            "access_seat": false,
+            "gateway_seat": false
+          }
+        ]
+      },
+      "onError": "continue",
+      "_note": "This revokes the user's Cloudflare Access seat entirely. If you only want to remove from specific groups, use the Access Groups API to remove the email include rule instead."
+    },
+
+    {
+      "id": "step_09",
+      "name": "Remove user from all Okta groups",
+      "type": "okta.users.removeAllGroups",
+      "_comment": "Belt-and-braces cleanup — deactivation should prevent access, but this ensures no residual group memberships remain that could be reactivated accidentally.",
+      "input": {
+        "userId": "{{trigger.okta_user_id}}"
+      },
+      "onError": "continue"
+    },
+
+    {
+      "id": "step_10",
+      "name": "Create Jira offboarding ticket",
+      "type": "http.request",
+      "_comment": "Creates an IT ticket with remaining manual tasks that can't be automated — hardware retrieval, access card deactivation, licence reclamation, etc.",
+      "input": {
+        "method": "POST",
+        "url":    "https://techcorp.atlassian.net/rest/api/3/issue",
+        "headers": {
+          "Authorization": "Basic {{connections.jira.basicAuthBase64}}",
+          "Content-Type":  "application/json"
+        },
+        "body": {
+          "fields": {
+            "project":   { "key": "IT" },
+            "issuetype": { "name": "Service Request" },
+            "summary":   "Offboarding — {{trigger.work_email}} (last day: {{trigger.last_day}})",
+            "description": {
+              "type": "doc",
+              "version": 1,
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [{ "type": "text", "text": "Automated offboarding completed for {{trigger.work_email}}. Manual steps below:" }]
+                },
+                {
+                  "type": "bulletList",
+                  "content": [
+                    { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "☑ Okta account deactivated — all sessions revoked" }]}]},
+                    { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "☑ Google Workspace suspended — Drive transferred to {{trigger.data_transfer_to}}" }]}]},
+                    { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "☑ Slack account deactivated" }]}]},
+                    { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "☑ Device check-in logged in Snipe-IT (serial: {{trigger.device_serial}})" }]}]},
+                    { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "☑ Device wipe triggered via Intune (serial: {{trigger.device_serial}})" }]}]},
+                    { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "☑ Cloudflare Access seat revoked — ZTNA access removed" }]}]},
+                    { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "☐ Physical laptop retrieved and inspected" }]}]},
+                    { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "☐ Building access card deactivated" }]}]},
+                    { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "☐ SaaS licences reclaimed (confirm in Google Admin + Slack billing)" }]}]},
+                    { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "☐ Manager briefed on file transfer completion" }]}]}
+                  ]
+                }
+              ]
+            },
+            "assignee": { "accountId": "JIRA_IT_QUEUE_ACCOUNT_ID" },
+            "priority": { "name": "High" },
+            "duedate":  "{{trigger.last_day}}",
+            "labels":   ["offboarding", "automated"]
+          }
+        }
+      },
+      "output": {
+        "jiraTicketKey": "string"
+      }
+    },
+
+    {
+      "id": "step_10a",
+      "name": "Look up manager Slack user ID",
+      "type": "http.request",
+      "_comment": "Slack chat.postMessage requires a Slack user ID (U...) to send a DM, not an email address. This step resolves the manager's email to their Slack user ID via users.lookupByEmail.",
+      "input": {
+        "method": "GET",
+        "url":    "https://slack.com/api/users.lookupByEmail?email={{trigger.manager_email}}",
+        "headers": {
+          "Authorization": "Bearer {{connections.slack.botToken}}"
+        }
+      },
+      "onError": "continue",
+      "output": {
+        "managerSlackUserId": "string — {{response.body.user.id}} (e.g. U04ABCDEF)"
+      }
+    },
+
+    {
+      "id": "step_11",
+      "name": "Notify manager via Slack DM",
+      "type": "http.request",
+      "_comment": "Send a DM to the departing employee's manager confirming the offboarding is complete and what they need to action manually. Uses the manager's Slack user ID resolved in step_10a.",
+      "prereq": "step_10a",
+      "input": {
+        "method": "POST",
+        "url":    "https://slack.com/api/chat.postMessage",
+        "headers": {
+          "Authorization": "Bearer {{connections.slack.botToken}}",
+          "Content-Type":  "application/json"
+        },
+        "body": {
+          "channel": "{{step_10a.managerSlackUserId}}",
+          "text": "Hi — offboarding for {{trigger.work_email}} is complete. Okta, Google Workspace, and Slack access has been revoked. Drive files have been transferred to you. Jira ticket: {{step_10.jiraTicketKey}}. Please action the manual steps listed there (building access, laptop retrieval)."
+        }
+      },
+      "onError": "continue"
+    },
+
+    {
+      "id": "step_12",
+      "name": "Log completion to audit table",
+      "type": "tables.upsert",
+      "_comment": "Write an offboarding completion record. ISO 27001 A.5.18 (access rights removal) requires evidence that access was revoked promptly on termination.",
+      "input": {
+        "tableName": "offboarding_audit_log",
+        "row": {
+          "email":           "{{trigger.work_email}}",
+          "userId":          "{{trigger.okta_user_id}}",
+          "department":      "{{trigger.department}}",
+          "lastDay":         "{{trigger.last_day}}",
+          "deviceSerial":    "{{trigger.device_serial}}",
+          "dataTransferTo":  "{{trigger.data_transfer_to}}",
+          "jiraTicket":      "{{step_10.jiraTicketKey}}",
+          "oktaDeactivated": true,
+          "gwsSuspended":    true,
+          "slackDeactivated":true,
+          "deviceWiped":     true,
+          "wipeMethod":      "intune",
+          "cloudflareRevoked": true,
+          "completedAt":     "{{now}}",
+          "flowVersion":     "1.0.0",
+          "isoControl":      "A.5.18 — Access rights removed on termination"
+        }
+      }
+    }
+
+  ],
+
+  "errorHandling": {
+    "strategy": "continue_on_step_error",
+    "_critical_steps": ["step_01"],
+    "notifications": {
+      "onFlowError": {
+        "type": "slack.postMessage",
+        "channel": "#it-alerts",
+        "message": "🚨 OFFBOARDING FLOW ERROR for {{trigger.work_email}}. Step: {{failedStep.id}}. Immediate manual review required. Jira ticket: {{step_10.jiraTicketKey}}"
+      }
+    }
+  }
+}

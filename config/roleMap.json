@@ -1,0 +1,245 @@
+{
+  "_comment": "roleMap.json — Department to Okta group + app mappings for TechCorp onboarding automation.",
+  "_usage": "Referenced by the onboarding Okta Workflow via a Read File card or embedded as a Workflow table object.",
+  "_version": "1.0.0",
+  "_author": "Marshal Lawrence — IT Manager",
+
+  "roleMap": {
+    "Engineering": {
+      "oktaGroups": [
+        "grp_all_staff",
+        "grp_engineering",
+        "grp_github_access",
+        "grp_jira_developers",
+        "grp_confluence_engineering",
+        "grp_wazuh_readonly"
+      ],
+      "slackChannels": [
+        "#general",
+        "#engineering",
+        "#dev-ops",
+        "#incidents",
+        "#tech-announcements"
+      ],
+      "googleWorkspaceOU": "Engineering",
+      "googleGroups": [
+        "engineering@techcorp.io",
+        "all-staff@techcorp.io"
+      ],
+      "jiraProjects": ["ENG", "OPS", "IT"],
+      "confluenceSpaces": ["ENG", "COMPANY", "IT"],
+      "intuneProfileName": "CIS-L1 Engineering (dev tools allowed)",
+      "intuneGroupId": "INTUNE_GROUP_ID_ENGINEERING",
+      "cloudflareAccessGroupId": "CF_ACCESS_GROUP_ID_ENGINEERING",
+      "moodleCohort": "all_staff",
+      "snipeITCategory": "Engineering Laptop",
+      "notes": "GitHub access requires separate GitHub org invitation — triggered via Workflow HTTP step."
+    },
+
+    "Finance": {
+      "oktaGroups": [
+        "grp_all_staff",
+        "grp_finance",
+        "grp_gdrive_finance",
+        "grp_jira_finance",
+        "grp_confluence_finance"
+      ],
+      "slackChannels": [
+        "#general",
+        "#finance",
+        "#finance-ops",
+        "#tech-announcements"
+      ],
+      "googleWorkspaceOU": "Finance",
+      "googleGroups": [
+        "finance@techcorp.io",
+        "all-staff@techcorp.io"
+      ],
+      "jiraProjects": ["FIN", "IT"],
+      "confluenceSpaces": ["FIN", "COMPANY", "IT"],
+      "intuneProfileName": "CIS-L1 Standard",
+      "intuneGroupId": "INTUNE_GROUP_ID_STANDARD",
+      "cloudflareAccessGroupId": "CF_ACCESS_GROUP_ID_FINANCE",
+      "moodleCohort": "all_staff",
+      "snipeITCategory": "Standard Laptop",
+      "notes": "Finance DLP rules in Google Workspace apply automatically via OU assignment."
+    },
+
+    "Operations": {
+      "oktaGroups": [
+        "grp_all_staff",
+        "grp_operations",
+        "grp_jira_operations",
+        "grp_confluence_ops"
+      ],
+      "slackChannels": [
+        "#general",
+        "#operations",
+        "#supply-chain",
+        "#tech-announcements"
+      ],
+      "googleWorkspaceOU": "Operations",
+      "googleGroups": [
+        "operations@techcorp.io",
+        "all-staff@techcorp.io"
+      ],
+      "jiraProjects": ["OPS", "IT"],
+      "confluenceSpaces": ["OPS", "COMPANY", "IT"],
+      "intuneProfileName": "CIS-L1 Standard",
+      "intuneGroupId": "INTUNE_GROUP_ID_STANDARD",
+      "cloudflareAccessGroupId": "CF_ACCESS_GROUP_ID_OPERATIONS",
+      "moodleCohort": "all_staff",
+      "snipeITCategory": "Standard Laptop",
+      "notes": ""
+    },
+
+    "IT": {
+      "oktaGroups": [
+        "grp_all_staff",
+        "grp_it_team",
+        "grp_okta_helpdesk",
+        "grp_intune_admin",
+        "grp_wazuh_admin",
+        "grp_snipeit_admin",
+        "grp_cloudflare_admin",
+        "grp_jira_it_admin",
+        "grp_confluence_all"
+      ],
+      "slackChannels": [
+        "#general",
+        "#it-team",
+        "#it-alerts",
+        "#incidents",
+        "#security",
+        "#tech-announcements"
+      ],
+      "googleWorkspaceOU": "IT",
+      "googleGroups": [
+        "it@techcorp.io",
+        "all-staff@techcorp.io"
+      ],
+      "jiraProjects": ["IT", "OPS", "ENG", "SEC"],
+      "confluenceSpaces": ["IT", "COMPANY", "ENG", "OPS", "SEC"],
+      "intuneProfileName": "CIS-L2 IT Admin",
+      "intuneGroupId": "INTUNE_GROUP_ID_IT_ADMIN",
+      "cloudflareAccessGroupId": "CF_ACCESS_GROUP_ID_IT",
+      "moodleCohort": "it_staff",
+      "snipeITCategory": "IT Admin Laptop",
+      "notes": "IT admins get elevated Okta Help Desk Admin role — requires separate manual approval step in Workflow."
+    },
+
+    "HR": {
+      "oktaGroups": [
+        "grp_all_staff",
+        "grp_hr",
+        "grp_gdrive_hr",
+        "grp_jira_hr",
+        "grp_confluence_hr"
+      ],
+      "slackChannels": [
+        "#general",
+        "#hr-team",
+        "#people-ops",
+        "#tech-announcements"
+      ],
+      "googleWorkspaceOU": "HR",
+      "googleGroups": [
+        "hr@techcorp.io",
+        "all-staff@techcorp.io"
+      ],
+      "jiraProjects": ["HR", "IT"],
+      "confluenceSpaces": ["HR", "COMPANY", "IT"],
+      "intuneProfileName": "CIS-L1 Standard",
+      "intuneGroupId": "INTUNE_GROUP_ID_STANDARD",
+      "cloudflareAccessGroupId": "CF_ACCESS_GROUP_ID_HR",
+      "moodleCohort": "all_staff",
+      "snipeITCategory": "Standard Laptop",
+      "notes": "HR Google Drive uses DLP rules — personal data classification applied automatically."
+    },
+
+    "Sales": {
+      "oktaGroups": [
+        "grp_all_staff",
+        "grp_sales",
+        "grp_crm_access",
+        "grp_jira_sales",
+        "grp_confluence_sales"
+      ],
+      "slackChannels": [
+        "#general",
+        "#sales",
+        "#revenue",
+        "#customer-success",
+        "#tech-announcements"
+      ],
+      "googleWorkspaceOU": "Sales",
+      "googleGroups": [
+        "sales@techcorp.io",
+        "all-staff@techcorp.io"
+      ],
+      "jiraProjects": ["SALES", "IT"],
+      "confluenceSpaces": ["SALES", "COMPANY", "IT"],
+      "intuneProfileName": "CIS-L1 Standard",
+      "intuneGroupId": "INTUNE_GROUP_ID_STANDARD",
+      "cloudflareAccessGroupId": "CF_ACCESS_GROUP_ID_SALES",
+      "moodleCohort": "all_staff",
+      "snipeITCategory": "Standard Laptop",
+      "notes": "CRM access (e.g. HubSpot/Salesforce) provisioned via separate Okta app integration."
+    },
+
+    "Executive": {
+      "oktaGroups": [
+        "grp_all_staff",
+        "grp_executive",
+        "grp_gdrive_executive",
+        "grp_jira_executive",
+        "grp_confluence_all"
+      ],
+      "slackChannels": [
+        "#general",
+        "#executive",
+        "#leadership",
+        "#tech-announcements"
+      ],
+      "googleWorkspaceOU": "Executive",
+      "googleGroups": [
+        "executive@techcorp.io",
+        "all-staff@techcorp.io"
+      ],
+      "jiraProjects": ["IT", "OPS"],
+      "confluenceSpaces": ["COMPANY", "IT", "EXC"],
+      "intuneProfileName": "CIS-L2 Executive (strict)",
+      "intuneGroupId": "INTUNE_GROUP_ID_EXECUTIVE",
+      "cloudflareAccessGroupId": "CF_ACCESS_GROUP_ID_EXECUTIVE",
+      "moodleCohort": "all_staff",
+      "snipeITCategory": "Executive Laptop",
+      "notes": "Executive Intune profile enforces stricter FileVault + screen-lock timeout (2 min). Yubikey MFA required."
+    }
+  },
+
+  "intuneProfiles": {
+    "_comment": "These reference Intune device configuration profile names. Devices receive policies via Entra ID group membership. Profiles must be created in Intune > Devices > Configuration profiles.",
+    "CIS-L1 Standard":                    "CIS Level 1 baseline for macOS + Windows — BitLocker/FileVault, firewall, screen lock 5 min",
+    "CIS-L1 Engineering (dev tools allowed)": "CIS Level 1 + allowlisted dev tools (Docker, Xcode CLI, Homebrew)",
+    "CIS-L2 IT Admin":                    "CIS Level 2 — stricter baseline for IT admin devices",
+    "CIS-L2 Executive (strict)":           "CIS Level 2 + FileVault enforced, screen lock 2 min, Yubikey required"
+  },
+
+  "cloudflareAccessGroups": {
+    "_comment": "Cloudflare Zero Trust Access group IDs. Groups control which ZTNA-protected applications each department can reach. Manage in Cloudflare Dashboard > Zero Trust > Access > Access Groups.",
+    "CF_ACCESS_GROUP_ID_ENGINEERING":  "Engineering — internal tools, staging, CI/CD, monitoring",
+    "CF_ACCESS_GROUP_ID_FINANCE":      "Finance — internal tools, finance apps",
+    "CF_ACCESS_GROUP_ID_OPERATIONS":   "Operations — internal tools, supply chain apps",
+    "CF_ACCESS_GROUP_ID_IT":           "IT — all internal tools + admin consoles",
+    "CF_ACCESS_GROUP_ID_HR":           "HR — internal tools, people ops apps",
+    "CF_ACCESS_GROUP_ID_SALES":        "Sales — internal tools, CRM, customer portals",
+    "CF_ACCESS_GROUP_ID_EXECUTIVE":    "Executive — all internal tools"
+  },
+
+  "locationDefaults": {
+    "Munich":  { "timezone": "Europe/Berlin",  "locale": "de-DE", "office": "Munich HQ" },
+    "Madrid":  { "timezone": "Europe/Madrid",  "locale": "es-ES", "office": "Madrid Office" },
+    "Poland":  { "timezone": "Europe/Warsaw",  "locale": "pl-PL", "office": "Poland Office" },
+    "Remote":  { "timezone": "Europe/Berlin",  "locale": "en-GB", "office": "Remote" }
+  }
+}

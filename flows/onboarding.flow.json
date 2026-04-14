@@ -1,0 +1,458 @@
+{
+  "flow": {
+    "name": "TechCorp — New Hire Onboarding",
+    "description": "Triggered by HRIS employee.created webhook. Provisions identity, assigns apps, sends welcome comms, creates IT ticket, and assigns device policy. Target: < 30 min end-to-end.",
+    "version": "1.0.0",
+    "author": "Marshal Lawrence",
+    "flo_id": "techcorp_onboarding_v1",
+    "status": "active",
+    "runAs": "service_account_okta_workflows@techcorp.io"
+  },
+
+  "trigger": {
+    "type": "event",
+    "event": "user.lifecycle.create.initiated",
+    "source": "hris_personio_webhook",
+    "_comment": "In Okta Workflows UI: Event Connector > Okta > User Created. For HRIS webhook: use API Connector trigger pointing at your Personio/BambooHR webhook.",
+    "inputSchema": {
+      "work_email":   { "type": "string", "description": "New hire work email" },
+      "first_name":   { "type": "string" },
+      "last_name":    { "type": "string" },
+      "department":   { "type": "string", "description": "Must match a key in roleMap.json" },
+      "job_title":    { "type": "string" },
+      "manager_email":{ "type": "string" },
+      "start_date":   { "type": "string", "format": "date", "description": "ISO 8601 — YYYY-MM-DD" },
+      "location":     { "type": "string", "enum": ["Munich", "Madrid", "Poland", "Remote"] },
+      "device_serial":{ "type": "string", "description": "Laptop serial number from shipping order" }
+    }
+  },
+
+  "steps": [
+
+    {
+      "id": "step_01",
+      "name": "Load roleMap for department",
+      "type": "tables.get",
+      "_comment": "In Okta Workflows: use a Tables card. Create a Table named 'roleMap' with a row per department. Columns: department, oktaGroups (list), slackChannels (list), sophosPolicy, googleOU, jiraProjects, etc.",
+      "input": {
+        "tableName": "roleMap",
+        "searchColumn": "department",
+        "searchValue": "{{trigger.department}}"
+      },
+      "output": {
+        "roleConfig": "object — full row from roleMap table matching the department"
+      }
+    },
+
+    {
+      "id": "step_02",
+      "name": "Create Okta user account",
+      "type": "okta.users.create",
+      "_comment": "Okta Workflows card: Okta > Create User. Maps HRIS fields to Okta profile attributes.",
+      "input": {
+        "profile": {
+          "firstName":   "{{trigger.first_name}}",
+          "lastName":    "{{trigger.last_name}}",
+          "email":       "{{trigger.work_email}}",
+          "login":       "{{trigger.work_email}}",
+          "title":       "{{trigger.job_title}}",
+          "department":  "{{trigger.department}}",
+          "manager":     "{{trigger.manager_email}}",
+          "userType":    "Employee",
+          "city":        "{{trigger.location}}",
+          "startDate":   "{{trigger.start_date}}"
+        },
+        "credentials": {
+          "password": {
+            "hook": { "type": "default" }
+          }
+        }
+      },
+      "onError": "stop",
+      "_priority": "CRITICAL — if user creation fails, all downstream steps depend on step_02.userId and will fail.",
+      "output": {
+        "userId":    "string — Okta user ID (e.g. 00u1ab2cd3EF4GH567)",
+        "userLogin": "string — work email"
+      }
+    },
+
+    {
+      "id": "step_03",
+      "name": "Assign Okta groups from roleMap",
+      "type": "okta.groups.assignUser",
+      "_comment": "Loop over step_01.roleConfig.oktaGroups array. In Okta Workflows: use a List > For Each card wrapping the Assign User to Group action.",
+      "forEach": "{{step_01.roleConfig.oktaGroups}}",
+      "input": {
+        "userId":  "{{step_02.userId}}",
+        "groupId": "{{current}}"
+      },
+      "_note": "Group assignment is what drives SCIM provisioning to downstream apps (GWS, Slack, Jira, Confluence). Apps must be configured with group-based provisioning in Okta."
+    },
+
+    {
+      "id": "step_04",
+      "name": "Wait for SCIM propagation",
+      "type": "core.wait",
+      "_comment": "Give SCIM integrations 60 seconds to propagate before the next steps that depend on accounts existing downstream.",
+      "input": {
+        "seconds": 60
+      }
+    },
+
+    {
+      "id": "step_05",
+      "name": "Assign Google Workspace licence",
+      "type": "http.request",
+      "_comment": "Google Workspace Admin SDK. Requires a connection authorised with a GWS Super Admin service account. In Okta Workflows: use the Google Workspace connector > Assign User License card if available, or HTTP action below.",
+      "input": {
+        "method":  "POST",
+        "url":     "https://www.googleapis.com/admin/directory/v1/users/{{trigger.work_email}}/assignLicenses",
+        "headers": {
+          "Authorization": "Bearer {{connections.google_workspace.accessToken}}",
+          "Content-Type":  "application/json"
+        },
+        "body": {
+          "skuId":    "1010020025",
+          "_comment": "SKU ID for Google Workspace Business Standard. See: https://developers.google.com/admin-sdk/licensing/v1/how-tos/products",
+          "productId": "Google-Apps"
+        }
+      },
+      "onError": "continue",
+      "output": {
+        "status": "number — HTTP status code"
+      }
+    },
+
+    {
+      "id": "step_06",
+      "name": "Set Google Workspace OU",
+      "type": "http.request",
+      "_comment": "Move user to the correct Organizational Unit so GWS policies (DLP, CAA, app access) apply correctly.",
+      "input": {
+        "method": "PUT",
+        "url":    "https://admin.googleapis.com/admin/directory/v1/users/{{trigger.work_email}}",
+        "headers": {
+          "Authorization": "Bearer {{connections.google_workspace.accessToken}}",
+          "Content-Type":  "application/json"
+        },
+        "body": {
+          "orgUnitPath": "/{{step_01.roleConfig.googleWorkspaceOU}}"
+        }
+      },
+      "onError": "continue"
+    },
+
+    {
+      "id": "step_07",
+      "name": "Add to Google Groups",
+      "type": "http.request",
+      "forEach": "{{step_01.roleConfig.googleGroups}}",
+      "_comment": "Adds the user to each Google Group mapped to their department. Loop over roleConfig.googleGroups array.",
+      "input": {
+        "method": "POST",
+        "url":    "https://admin.googleapis.com/admin/directory/v1/groups/{{current}}/members",
+        "headers": {
+          "Authorization": "Bearer {{connections.google_workspace.accessToken}}",
+          "Content-Type":  "application/json"
+        },
+        "body": {
+          "email": "{{trigger.work_email}}",
+          "role":  "MEMBER"
+        }
+      },
+      "onError": "continue"
+    },
+
+    {
+      "id": "step_07a",
+      "name": "Look up Slack user ID by email",
+      "type": "http.request",
+      "_comment": "Slack Web API users.lookupByEmail. Resolves the new hire's work email to their Slack user ID, which is required by conversations.invite. The user must already exist in Slack (provisioned via SCIM in step_03 + wait in step_04).",
+      "prereq": "step_04",
+      "input": {
+        "method": "GET",
+        "url":    "https://slack.com/api/users.lookupByEmail?email={{trigger.work_email}}",
+        "headers": {
+          "Authorization": "Bearer {{connections.slack.botToken}}"
+        }
+      },
+      "onError": "continue",
+      "output": {
+        "slackUserId": "string — {{response.body.user.id}} (e.g. U04ABCDEF)"
+      }
+    },
+
+    {
+      "id": "step_07b",
+      "name": "Resolve Slack channel names to IDs",
+      "type": "http.request",
+      "_comment": "Slack Web API conversations.list. Fetches all channels to build a name→ID map, since roleMap stores channel names (#general) but the Slack API requires channel IDs (C...). In Okta Workflows: use a List card with a Filter to match channel names from roleConfig.slackChannels.",
+      "prereq": "step_04",
+      "input": {
+        "method": "GET",
+        "url":    "https://slack.com/api/conversations.list?types=public_channel,private_channel&limit=1000",
+        "headers": {
+          "Authorization": "Bearer {{connections.slack.botToken}}"
+        }
+      },
+      "onError": "continue",
+      "output": {
+        "channelMap": "object — map of channel name → channel ID built from response.body.channels[].{name, id}"
+      }
+    },
+
+    {
+      "id": "step_08",
+      "name": "Invite user to Slack channels",
+      "type": "http.request",
+      "forEach": "{{step_01.roleConfig.slackChannels}}",
+      "_comment": "Slack Web API conversations.invite. Uses the channel ID resolved in step_07b and the Slack user ID from step_07a. In Okta Workflows: use a List > For Each card. For each channel name in roleConfig.slackChannels, look up the channel ID from step_07b.channelMap.",
+      "prereq": "step_07a, step_07b",
+      "input": {
+        "method": "POST",
+        "url":    "https://slack.com/api/conversations.invite",
+        "headers": {
+          "Authorization": "Bearer {{connections.slack.botToken}}",
+          "Content-Type":  "application/json"
+        },
+        "body": {
+          "channel": "{{step_07b.channelMap[current]}}",
+          "users":   "{{step_07a.slackUserId}}"
+        }
+      },
+      "onError": "continue"
+    },
+
+    {
+      "id": "step_09",
+      "name": "Post Slack welcome message",
+      "type": "http.request",
+      "_comment": "Post a welcome message to #general (or a #new-joiners channel) announcing the new hire.",
+      "input": {
+        "method": "POST",
+        "url":    "https://slack.com/api/chat.postMessage",
+        "headers": {
+          "Authorization": "Bearer {{connections.slack.botToken}}",
+          "Content-Type":  "application/json"
+        },
+        "body": {
+          "channel": "C_GENERAL_CHANNEL_ID",
+          "text":    "👋 Welcome to TechCorp, {{trigger.first_name}} {{trigger.last_name}}! They're joining the {{trigger.department}} team on {{trigger.start_date}}. Say hello!",
+          "unfurl_links": false
+        }
+      },
+      "onError": "continue"
+    },
+
+    {
+      "id": "step_10",
+      "name": "Create Jira onboarding ticket",
+      "type": "http.request",
+      "_comment": "Jira Cloud REST API v3. Creates a Service Management request in the IT project. Requires an API token with project-level create permission.",
+      "input": {
+        "method": "POST",
+        "url":    "https://techcorp.atlassian.net/rest/api/3/issue",
+        "headers": {
+          "Authorization": "Basic {{connections.jira.basicAuthBase64}}",
+          "Content-Type":  "application/json"
+        },
+        "body": {
+          "fields": {
+            "project":     { "key": "IT" },
+            "issuetype":   { "name": "Service Request" },
+            "summary":     "New Hire Onboarding — {{trigger.first_name}} {{trigger.last_name}} ({{trigger.department}}, starts {{trigger.start_date}})",
+            "description": {
+              "type": "doc",
+              "version": 1,
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    { "type": "text", "text": "Automated onboarding ticket for {{trigger.first_name}} {{trigger.last_name}}." }
+                  ]
+                },
+                {
+                  "type": "bulletList",
+                  "content": [
+                    { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "☐ Confirm laptop shipped — serial: {{trigger.device_serial}}" }]}]},
+                    { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "☐ Log asset in Snipe-IT and assign to user" }]}]},
+                    { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "☐ Confirm Okta account + MFA enrolled on Day 1" }]}]},
+                    { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "☐ Confirm Intune device compliance policy applied" }]}]},
+                    { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "☐ Confirm Cloudflare ZTNA access group assigned" }]}]},
+                    { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "☐ Building access / desk assigned" }]}]},
+                    { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "☐ Week 1 check-in scheduled with manager" }]}]}
+                  ]
+                }
+              ]
+            },
+            "assignee":  { "accountId": "JIRA_IT_QUEUE_ACCOUNT_ID" },
+            "priority":  { "name": "Medium" },
+            "duedate":   "{{trigger.start_date}}",
+            "labels":    ["onboarding", "automated"]
+          }
+        }
+      },
+      "output": {
+        "jiraTicketKey": "string — e.g. IT-1042",
+        "jiraTicketUrl": "string — https://techcorp.atlassian.net/browse/IT-1042"
+      }
+    },
+
+    {
+      "id": "step_11",
+      "name": "Log asset in Snipe-IT",
+      "type": "http.request",
+      "_comment": "Snipe-IT REST API. Checks out the device to the new user. Requires a Snipe-IT API token stored in Okta Workflows connections.",
+      "input": {
+        "method": "POST",
+        "url":    "https://snipeit.techcorp.io/api/v1/hardware",
+        "headers": {
+          "Authorization": "Bearer {{connections.snipeit.apiToken}}",
+          "Content-Type":  "application/json",
+          "Accept":        "application/json"
+        },
+        "body": {
+          "asset_tag":       "{{trigger.device_serial}}",
+          "serial":          "{{trigger.device_serial}}",
+          "status_id":       2,
+          "_comment_status": "2 = Deployed in Snipe-IT default statuses",
+          "model_id":        1,
+          "_comment_model":  "Update to match your MacBook model ID in Snipe-IT",
+          "assigned_to":     "{{step_02.userId}}",
+          "assigned_type":   "user",
+          "name":            "{{trigger.first_name}}-{{trigger.last_name}}-MacBook",
+          "notes":           "Auto-assigned via Okta Workflows onboarding flow. Jira ticket: {{step_10.jiraTicketKey}}"
+        }
+      },
+      "onError": "continue"
+    },
+
+    {
+      "id": "step_12",
+      "name": "Assign Intune device compliance policy",
+      "type": "http.request",
+      "_comment": "Microsoft Graph API (Intune). Assigns the department's device configuration profile to the user. The device must be enrolled in Intune via Autopilot (Windows) or ABM + Intune Company Portal (macOS). Group-based assignment is preferred — this step adds the user to the Intune device config group.",
+      "input": {
+        "method": "POST",
+        "url":    "https://graph.microsoft.com/v1.0/groups/{{step_01.roleConfig.intuneGroupId}}/members/$ref",
+        "headers": {
+          "Authorization": "Bearer {{connections.intune.accessToken}}",
+          "Content-Type":  "application/json"
+        },
+        "body": {
+          "@odata.id": "https://graph.microsoft.com/v1.0/users/{{trigger.work_email}}"
+        }
+      },
+      "onError": "continue",
+      "_note": "Intune device configuration profiles are assigned via Entra ID group membership. Adding the user to the group triggers automatic policy deployment. Auth uses OAuth2 client credentials with Microsoft Graph API permissions: DeviceManagementConfiguration.ReadWrite.All, GroupMember.ReadWrite.All."
+    },
+
+    {
+      "id": "step_12a",
+      "name": "Add user to Cloudflare Access group",
+      "type": "http.request",
+      "_comment": "Cloudflare Zero Trust API. Adds the user to the department's Cloudflare Access group so ZTNA policies (application access, network segmentation) apply. Cloudflare Access uses Okta as the IdP — this step ensures the user is in the correct Access group for application-level policies.",
+      "input": {
+        "method": "PUT",
+        "url":    "https://api.cloudflare.com/client/v4/accounts/{{connections.cloudflare.accountId}}/access/groups/{{step_01.roleConfig.cloudflareAccessGroupId}}",
+        "headers": {
+          "Authorization": "Bearer {{connections.cloudflare.apiToken}}",
+          "Content-Type":  "application/json"
+        },
+        "body": {
+          "include": [
+            {
+              "email": {
+                "email": "{{trigger.work_email}}"
+              }
+            }
+          ],
+          "name": "{{trigger.department}} — ZTNA Access"
+        }
+      },
+      "onError": "continue",
+      "_note": "If Cloudflare Access is configured to sync groups from Okta IdP, this step may be redundant — Okta group assignment in step_03 would propagate automatically. Include this as a belt-and-braces measure or remove if using IdP group sync."
+    },
+
+    {
+      "id": "step_13",
+      "name": "Enrol user in Moodle onboarding course",
+      "type": "http.request",
+      "_comment": "Moodle REST API (core_enrol_manual_enrol_users). Enrolls the new hire in the mandatory security awareness onboarding course.",
+      "input": {
+        "method": "POST",
+        "url":    "https://moodle.techcorp.io/webservice/rest/server.php",
+        "headers": {
+          "Content-Type": "application/x-www-form-urlencoded"
+        },
+        "body": "wstoken={{connections.moodle.wsToken}}&wsfunction=core_enrol_manual_enrol_users&moodlewsrestformat=json&enrolments[0][roleid]=5&enrolments[0][userid]={{step_02.userId}}&enrolments[0][courseid]=SECURITY_AWARENESS_COURSE_ID",
+        "_comment": "roleid 5 = Student in Moodle defaults. Replace SECURITY_AWARENESS_COURSE_ID with your actual course ID."
+      },
+      "onError": "continue"
+    },
+
+    {
+      "id": "step_14a",
+      "name": "Delay until start date",
+      "type": "core.delayUntil",
+      "_comment": "Delays execution until the new hire's start date so the activation email arrives on Day 1, not at provisioning time. In Okta Workflows: use a Continue If > Date Compare card or a Delay Until card.",
+      "input": {
+        "dateTime":  "{{trigger.start_date}}T07:00:00",
+        "timezone":  "{{config.locationDefaults[trigger.location].timezone}}"
+      },
+      "_note": "If start_date is today or in the past, this step should be a no-op (proceed immediately). Handle this with a Continue If card before the Delay."
+    },
+
+    {
+      "id": "step_14b",
+      "name": "Send welcome email via Okta",
+      "type": "okta.users.activate",
+      "_comment": "Activates the Okta account and sends the welcome email with the activation link. Runs after the delay in step_14a so the email arrives on or just before Day 1.",
+      "prereq": "step_14a",
+      "input": {
+        "userId":    "{{step_02.userId}}",
+        "sendEmail": true
+      },
+      "output": {
+        "activationUrl": "string — one-time activation link (if sendEmail=false)"
+      }
+    },
+
+    {
+      "id": "step_15",
+      "name": "Log completion to audit table",
+      "type": "tables.upsert",
+      "_comment": "Write a completion record to an Okta Workflows Table for audit purposes. This provides ISO 27001 evidence that onboarding ran.",
+      "input": {
+        "tableName": "onboarding_audit_log",
+        "row": {
+          "userId":          "{{step_02.userId}}",
+          "email":           "{{trigger.work_email}}",
+          "department":      "{{trigger.department}}",
+          "location":        "{{trigger.location}}",
+          "startDate":       "{{trigger.start_date}}",
+          "jiraTicket":      "{{step_10.jiraTicketKey}}",
+          "deviceSerial":    "{{trigger.device_serial}}",
+          "intuneProfile":   "{{step_01.roleConfig.intuneProfileName}}",
+          "cloudflareGroup": "{{step_01.roleConfig.cloudflareAccessGroupId}}",
+          "completedAt":     "{{now}}",
+          "flowVersion":     "1.0.0",
+          "status":          "completed"
+        }
+      }
+    }
+
+  ],
+
+  "errorHandling": {
+    "strategy": "continue_on_step_error",
+    "_comment": "Individual steps use onError:continue so a Slack API hiccup doesn't block device provisioning. Critical steps (step_02 user creation) should use onError:stop.",
+    "notifications": {
+      "onFlowError": {
+        "type": "slack.postMessage",
+        "channel": "#it-alerts",
+        "message": "⚠️ Onboarding flow error for {{trigger.work_email}}. Step: {{failedStep.id}}. Check Okta Workflows execution history."
+      }
+    }
+  }
+}

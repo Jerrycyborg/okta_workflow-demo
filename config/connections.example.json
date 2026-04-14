@@ -1,0 +1,83 @@
+{
+  "_comment": "connections.example.json — Template for the API connections referenced in the Workflow flows. In Okta Workflows, these are configured as named Connections in the Connections tab, NOT stored in files. This file documents what credentials are required for each connection. Store actual values in Okta Workflows Connections UI or a secrets manager (e.g. HashiCorp Vault, AWS Secrets Manager).",
+
+  "okta": {
+    "domain":    "techcorp.okta.com",
+    "apiToken":  "NEVER_STORE_HERE — use Okta Workflows Connection of type Okta",
+    "_setup":    "Admin > Security > API > Tokens. Use a service account token, not a personal one."
+  },
+
+  "google_workspace": {
+    "accessToken":    "NEVER_STORE_HERE — OAuth2 via Okta Workflows Google Workspace connector",
+    "serviceAccount": "okta-workflows@techcorp-gws.iam.gserviceaccount.com",
+    "_setup":         "GCP Console: create service account, enable domain-wide delegation, grant OAuth scopes: admin.directory.user, admin.directory.group, admin.datatransfer, licensing. Authorise in Google Admin > Security > API Controls > Domain-wide delegation.",
+    "requiredScopes": [
+      "https://www.googleapis.com/auth/admin.directory.user",
+      "https://www.googleapis.com/auth/admin.directory.group",
+      "https://www.googleapis.com/auth/admin.datatransfer",
+      "https://www.googleapis.com/auth/apps.licensing"
+    ]
+  },
+
+  "slack": {
+    "botToken":  "xoxb-NEVER_STORE_HERE",
+    "scimToken": "NEVER_STORE_HERE — Slack SCIM token from Slack Admin > Settings > SCIM provisioning",
+    "_setup":    "Create a Slack App in api.slack.com/apps. Add Bot Token Scopes: channels:write, chat:write, users:read, users:read.email. Install to workspace. Store xoxb- token in Okta Workflows Connection.",
+    "requiredScopes": [
+      "channels:write",
+      "chat:write",
+      "users:read",
+      "users:read.email",
+      "groups:write"
+    ]
+  },
+
+  "jira": {
+    "baseUrl":           "https://techcorp.atlassian.net",
+    "basicAuthBase64":   "NEVER_STORE_HERE — base64(email:api_token)",
+    "_setup":            "Atlassian account: Profile > Security > API tokens. Create token. Encode email:token as base64. Store in Okta Workflows HTTP Connection with Basic Auth.",
+    "serviceAccount":    "it-automation@techcorp.io"
+  },
+
+  "snipeit": {
+    "baseUrl":   "https://snipeit.techcorp.io",
+    "apiToken":  "NEVER_STORE_HERE — Snipe-IT Admin > API > Token Management",
+    "_setup":    "Snipe-IT: Admin > API > Create API Token. Name it 'okta-workflows'. Store in Okta Workflows HTTP Connection with Bearer token auth."
+  },
+
+  "intune": {
+    "tenantId":     "NEVER_STORE_HERE — your Azure AD / Entra tenant ID",
+    "clientId":     "NEVER_STORE_HERE",
+    "clientSecret": "NEVER_STORE_HERE",
+    "accessToken":  "NEVER_STORE_HERE — obtained via OAuth2 client credentials flow",
+    "_setup":       "Azure Portal > App registrations > New registration. Name: 'okta-workflows-intune'. Add API permissions: Microsoft Graph > Application > DeviceManagementManagedDevices.ReadWrite.All, DeviceManagementConfiguration.ReadWrite.All, GroupMember.ReadWrite.All, User.Read.All. Grant admin consent. Create a client secret. Store tenant_id, client_id, client_secret in Okta Workflows HTTP Connection. The flow must first call the token endpoint to get a bearer token.",
+    "authFlow": {
+      "method": "POST",
+      "url":    "https://login.microsoftonline.com/{{tenantId}}/oauth2/v2.0/token",
+      "body":   "grant_type=client_credentials&client_id={{clientId}}&client_secret={{clientSecret}}&scope=https://graph.microsoft.com/.default"
+    },
+    "requiredGraphPermissions": [
+      "DeviceManagementManagedDevices.ReadWrite.All",
+      "DeviceManagementConfiguration.ReadWrite.All",
+      "GroupMember.ReadWrite.All",
+      "User.Read.All"
+    ]
+  },
+
+  "cloudflare": {
+    "accountId": "NEVER_STORE_HERE — Cloudflare Dashboard > Account ID (top right of any zone page)",
+    "apiToken":  "NEVER_STORE_HERE — Cloudflare Dashboard > My Profile > API Tokens > Create Token",
+    "_setup":    "Create a custom API token with permissions: Account > Access: Organizations, Identity Providers, and Groups: Edit. Account > Access: Apps and Policies: Edit. Account > Access: Seats: Edit. Store in Okta Workflows HTTP Connection with Bearer token auth.",
+    "requiredPermissions": [
+      "Access: Organizations, Identity Providers, and Groups - Edit",
+      "Access: Apps and Policies - Edit",
+      "Access: Seats - Edit"
+    ]
+  },
+
+  "moodle": {
+    "baseUrl":   "https://moodle.techcorp.io",
+    "wsToken":   "NEVER_STORE_HERE — Moodle Admin > Site admin > Server > Web services > Manage tokens",
+    "_setup":    "Moodle: Site admin > Plugins > Web services > External services — create a service with core_enrol_manual_enrol_users function enabled. Generate token for a service account user with enrolment manager role."
+  }
+}
